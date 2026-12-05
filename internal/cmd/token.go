@@ -93,7 +93,7 @@ func (t *tokenFlags) add(cmd *cobra.Command, withKind bool) {
 	f.Float64Var(&t.officialMaxDisc, "official-max-discount", 0, "maximum discount factor of an official channel (0 = no limit)")
 	f.Float64Var(&t.sharedMaxDisc, "shared-max-discount", 0, "maximum discount factor of a shared plan (0 = no limit)")
 	f.IntVar(&t.officialChannel, "official-channel", 0, "pin the key to one official channel id")
-	f.BoolVar(&t.unlimited, "unlimited", false, "give the key unlimited quota")
+	f.BoolVar(&t.unlimited, "unlimited", true, "give the key unlimited quota; pass --unlimited=false with a quota to cap it")
 	f.Float64Var(&t.quotaUSD, "quota-usd", 0, "quota limit in USD (converted to platform quota units)")
 	f.Float64Var(&t.quotaUnit, "quota-units", 0, "quota limit in raw platform quota units")
 	f.StringVar(&t.expire, "expire", "never", "expiry: never, 30d, 12h or a unix timestamp")
@@ -152,9 +152,9 @@ func (t *tokenFlags) spec(cmd *cobra.Command, perUnit float64) (*api.TokenSpec, 
 		}
 	}
 
-	if !cmd.Flags().Changed("unlimited") {
-		spec.Unlimited = true
-	}
+	// The flag value IS the spec value: no Changed() branch, so the flag can
+	// never come to mean the opposite of its name.
+	spec.Unlimited = t.unlimited
 	switch {
 	case t.quotaUnit > 0:
 		spec.Quota = t.quotaUnit
@@ -177,6 +177,15 @@ func (t *tokenFlags) spec(cmd *cobra.Command, perUnit float64) (*api.TokenSpec, 
 		return nil, fmt.Errorf("invalid --sort-mode %q: choose from %s", spec.SortMode, strings.Join(api.SortModes, ","))
 	}
 	return spec, nil
+}
+
+// validateCreateSpec refuses a key shape the platform cannot use: a capped
+// key with no quota is born unusable (403 INSUFFICIENT_BALANCE).
+func validateCreateSpec(spec *api.TokenSpec) error {
+	if !spec.Unlimited && spec.Quota <= 0 {
+		return fmt.Errorf("a non-unlimited key needs --quota-usd or --quota-units")
+	}
+	return nil
 }
 
 func validRoutePreference(v string) bool {
@@ -396,6 +405,9 @@ func newTokenCreateCommand() *cobra.Command {
 
 			spec, err := tf.spec(cmd, c.QuotaPerUnit)
 			if err != nil {
+				return err
+			}
+			if err := validateCreateSpec(spec); err != nil {
 				return err
 			}
 			payload := spec.Payload()
